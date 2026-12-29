@@ -137,7 +137,6 @@ private fun RecorderScreen(openSettings: () -> Unit) {
             start()
         } else {
             val perms = mutableListOf(Manifest.permission.RECORD_AUDIO)
-            if (Build.VERSION.SDK_INT >= 33) perms += Manifest.permission.POST_NOTIFICATIONS
             permLauncher.launch(perms.toTypedArray())
         }
     }

@@ -14,14 +14,14 @@ RepoType: git
 Repo: https://github.com/systemreplacements/Recorder.git
 
 Builds:
-  - versionName: 1.2.0
+  - versionName: 1.0.0
     versionCode: 3
-    commit: v1.2.0
+    commit: v1.0.0
     subdir: app
     gradle:
       - fdroid
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags
-CurrentVersion: 1.2.0
+CurrentVersion: 1.0.0
 CurrentVersionCode: 3
