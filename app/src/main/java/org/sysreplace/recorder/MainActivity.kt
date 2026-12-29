@@ -81,11 +81,8 @@ class MainActivity : SRActivity() {
     }
 }
 
-private val CHANGELOG = listOf(
-    Release("1.2.0", "Dec 2026", listOf("Settings: quality, stereo, microphone mode, theme and language", "Standard Android look with wallpaper colors")),
-    Release("1.1.0", "Dec 2026", listOf("Small fixes")),
-    Release("1.0.0", "Dec 2026", listOf("First version")),
-)
+/** Empty until the first public release; entries start from then on. */
+private val CHANGELOG = emptyList<Release>()
 
 @Composable
 private fun App() {
