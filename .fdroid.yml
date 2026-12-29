@@ -1,0 +1,27 @@
+# Draft build recipe for F-Droid (copy to fdroiddata as metadata/org.sysreplace.recorder.yml when submitting).
+Categories:
+  - Multimedia
+License: GPL-3.0-only
+AuthorName: systemreplacements
+WebSite: https://github.com/systemreplacements/Recorder
+SourceCode: https://github.com/systemreplacements/Recorder
+IssueTracker: https://github.com/systemreplacements/Recorder/issues
+Changelog: https://github.com/systemreplacements/Recorder/tree/main/fastlane/metadata/android/en-US/changelogs
+
+AutoName: Recorder
+
+RepoType: git
+Repo: https://github.com/systemreplacements/Recorder.git
+
+Builds:
+  - versionName: 1.2.0
+    versionCode: 3
+    commit: v1.2.0
+    subdir: app
+    gradle:
+      - fdroid
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags
+CurrentVersion: 1.2.0
+CurrentVersionCode: 3

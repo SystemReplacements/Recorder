@@ -19,7 +19,20 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+        }
+    }
+    // github: what release.sh publishes, updates itself from GitHub, signed with this PC's key.
+    // fdroid: for F-Droid, which builds, signs and updates it; no self-updater, fewer permissions.
+    flavorDimensions += "store"
+    productFlavors {
+        create("github") {
+            dimension = "store"
+            resValue("bool", "sr_updater", "true")
             signingConfig = signingConfigs.getByName("debug")
+        }
+        create("fdroid") {
+            dimension = "store"
+            resValue("bool", "sr_updater", "false")
         }
     }
     compileOptions {
@@ -27,7 +40,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        resValues = true
+    }
 }
 
 dependencies {
