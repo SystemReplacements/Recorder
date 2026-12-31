@@ -16,7 +16,6 @@ import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.MediaCodecList
 import android.media.MediaFormat
-import android.media.MediaRecorder
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
@@ -46,7 +45,8 @@ import java.util.Locale
 class ScreenService : Service() {
     private var projection: MediaProjection? = null
     private var display: VirtualDisplay? = null
-    private var recorder: MediaRecorder? = null
+    private var capture: ScreenCapture? = null
+    @Volatile private var stopping = false
     private var uri: Uri? = null
     private var pfd: ParcelFileDescriptor? = null
 
@@ -65,10 +65,11 @@ class ScreenService : Service() {
     }
 
     private fun start(code: Int, data: Intent?) {
-        if (recorder != null) return
+        if (capture != null || stopping) return
         SRSettings.init(this)
-        val mic = SRSettings.string("scr_sound", "none") == "mic" &&
-            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val granted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val mic = granted && micOn()
+        val system = granted && systemOn()
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Screen recording", NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
@@ -83,7 +84,7 @@ class ScreenService : Service() {
             .build()
         // Android wants the service in the foreground, of this type, before it hands over the screen.
         var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-        if (mic) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        if (mic || system) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         try {
             startForeground(2, n, type)
         } catch (e: Exception) {
@@ -113,62 +114,54 @@ class ScreenService : Service() {
             put(MediaStore.Video.Media.RELATIVE_PATH, DIR)
             put(MediaStore.Video.Media.IS_PENDING, 1)
         }
-        val r = MediaRecorder(this)
         try {
             val u = contentResolver.insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
                 ?: error("no room for the file")
             uri = u
             val fd = contentResolver.openFileDescriptor(u, "rw") ?: error("can't write the file")
             pfd = fd
-            if (mic) r.setAudioSource(MediaRecorder.AudioSource.MIC)
-            r.setVideoSource(MediaRecorder.VideoSource.SURFACE)
-            r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-            if (mic) {
-                r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                r.setAudioEncodingBitRate(128_000)
-                r.setAudioSamplingRate(44_100)
-            }
-            r.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
-            r.setVideoSize(w, h)
-            r.setVideoFrameRate(fps)
-            r.setVideoEncodingBitRate(bitrate)
-            r.setOutputFile(fd.fileDescriptor)
-            r.prepare()
-            display = p.createVirtualDisplay("Recorder", w, h, dpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, r.surface, null, null)
-            r.start()
+            val c = ScreenCapture(fd.fileDescriptor, w, h, fps, bitrate, if (system) p else null, mic)
+            capture = c
+            display = p.createVirtualDisplay("Recorder", w, h, dpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, c.surface, null, null)
+            c.start()
         } catch (e: Exception) {
-            r.release()
             fail("Couldn't start: ${e.message}")
             return
         }
-        recorder = r
         _state.value = RecorderService.State(true, SystemClock.elapsedRealtime(), null)
         tile()
     }
 
-    /** Stops and keeps the video (unless nothing was recorded). Safe to call twice: Android's onStop calls it too. */
+    /**
+     * Stops and keeps the video (unless nothing was recorded). Safe to call twice: Android's onStop calls it too.
+     * The encoders finish on a background thread, so the last second is written without holding up the screen.
+     */
     private fun stop() {
-        val r = recorder
+        if (stopping) return
+        stopping = true
+        val c = capture
         val p = projection
-        recorder = null; projection = null
-        var ok = false
-        if (r != null) {
-            ok = runCatching { r.stop() }.isSuccess
-            r.release()
-        }
-        display?.release(); display = null
-        p?.stop()
-        runCatching { pfd?.close() }; pfd = null
-        uri?.let { u ->
-            if (ok) contentResolver.update(u, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
-            else runCatching { contentResolver.delete(u, null, null) }
-        }
-        uri = null
+        val d = display
+        val fd = pfd
+        val u = uri
+        capture = null; projection = null; display = null; pfd = null; uri = null
         _state.value = RecorderService.State(false, 0, null)
-        _saved.value = _saved.value + 1
         tile()
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        Thread {
+            d?.release()
+            val ok = c?.finish() ?: false
+            runCatching { p?.stop() }
+            runCatching { fd?.close() }
+            u?.let {
+                if (ok) contentResolver.update(it, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
+                else runCatching { contentResolver.delete(it, null, null) }
+            }
+            Handler(Looper.getMainLooper()).post {
+                _saved.value = _saved.value + 1
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
+        }.start()
     }
 
     private fun fail(msg: String) {
@@ -179,7 +172,7 @@ class ScreenService : Service() {
     private fun tile() = runCatching { TileService.requestListeningState(this, ComponentName(this, ScreenTile::class.java)) }
 
     override fun onDestroy() {
-        if (recorder != null || projection != null) stop()
+        if (capture != null || projection != null) stop()
         super.onDestroy()
     }
 
@@ -230,5 +223,10 @@ class ScreenService : Service() {
         val saved: StateFlow<Int> = _saved
         /** Set when the Quick Settings tile asks the app to start recording (the screen permission needs a window). */
         val request = MutableStateFlow(false)
+
+        /** Whether screen recordings take in the microphone (on before, when "Sound" was a single choice). */
+        fun micOn() = SRSettings.bool("scr_mic", SRSettings.string("scr_sound", "none") == "mic")
+        /** Whether screen recordings take in the phone's own sound: apps, videos, games. */
+        fun systemOn() = SRSettings.bool("scr_system", false)
     }
 }

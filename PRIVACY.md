@@ -8,6 +8,7 @@ any personal data. The developer receives no data from the app.
 ## What the app uses
 
 - It uses the microphone only while you record.
+- Screen recordings capture what is on screen and, only if you turn it on, the sound apps play; they are saved on your phone in Movies/Screen recordings and never sent anywhere.
 - Recordings are saved only on your phone, in the app's folder.
 - Your settings (theme, language and the app's own options) are stored only on your phone.
 

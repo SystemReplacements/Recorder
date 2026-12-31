@@ -10,7 +10,6 @@ import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.provider.MediaStore
 import androidx.annotation.RequiresApi
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Tab
@@ -133,7 +132,9 @@ private fun App() {
             PrefChoice("scr_quality", "standard", "Quality", listOf(
                 "standard" to "Standard · 720p, smaller files", "high" to "High · 1080p"))
             PrefChoice("scr_fps", "30", "Smoothness", listOf("30" to "30 frames a second", "60" to "60 frames a second (games, scrolling)"))
-            PrefChoice("scr_sound", "none", "Sound", listOf("none" to "No sound", "mic" to "Microphone"))
+            PrefSwitch("scr_mic", ScreenService.micOn(), "Record the microphone", "Your voice and the sound around you")
+            PrefSwitch("scr_system", ScreenService.systemOn(), "Record system sounds",
+                "Sound from apps, videos and games. Calls and apps that don't allow it stay silent.")
         }
     }
 }
@@ -333,10 +334,10 @@ private fun ScreenTab() {
         }
         fromTile = false
     }
-    // Without the microphone the video is still recorded, just silent.
+    // Both kinds of sound need the microphone permission; without it the video is still recorded, just silent.
     val micPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { consent.launch(mpm.createScreenCaptureIntent()) }
     fun start() {
-        if (SRSettings.string("scr_sound", "none") == "mic" &&
+        if ((ScreenService.micOn() || ScreenService.systemOn()) &&
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) micPerm.launch(Manifest.permission.RECORD_AUDIO)
         else consent.launch(mpm.createScreenCaptureIntent())
     }
@@ -392,10 +393,6 @@ private fun ScreenTab() {
                     IconButton(onClick = {
                         runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(c.uri, "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
                     }) { Icon(Icons.Default.PlayArrow, "Play") }
-                    IconButton(onClick = {
-                        val send = Intent(Intent.ACTION_SEND).setType("video/mp4").putExtra(Intent.EXTRA_STREAM, c.uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        runCatching { ctx.startActivity(Intent.createChooser(send, null)) }
-                    }) { Icon(Icons.Default.Share, "Share") }
                     IconButton(onClick = { toDelete = c }) { Icon(Icons.Default.Delete, "Delete") }
                 }
             }

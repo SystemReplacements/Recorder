@@ -1,0 +1,3 @@
+1.0.3 · 31 Dec 2026
+• Screen recordings can include system sounds (apps, videos, games), the microphone, or both; set in Settings › Screen recording, off by default
+• Removed the Share button

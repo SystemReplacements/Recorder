@@ -1,9 +1,9 @@
 <p>One big button to record sound or the screen, and your recordings to play back.</p>
 <ul>
 <li>Sound: keeps recording with the screen off</li>
-<li>Screen (Android 10+): records what's on screen while you use other apps, with or without the microphone; 720p or 1080p, 30 or 60 frames a second</li>
+<li>Screen (Android 10+): records what's on screen while you use other apps, with system sounds (apps, videos, games), the microphone, both or no sound; 720p or 1080p, 30 or 60 frames a second</li>
 <li>Screen record tile in Quick Settings to start and stop from anywhere</li>
-<li>Screen recordings go to Movies/Screen recordings, where your gallery finds them; play, share or delete them in the app</li>
+<li>Screen recordings go to Movies/Screen recordings, where your gallery finds them; play or delete them in the app</li>
 <li>Low, standard or high quality; mono or stereo</li>
 <li>Normal, voice (noise reduction) or unprocessed microphone</li>
 <li>Light and dark theme</li>
