@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Screen recording saves to shared storage the Android 10 way, so it is there from Android 10 on. -->
+    <bool name="screen_recording">false</bool>
+</resources>

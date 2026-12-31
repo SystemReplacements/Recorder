@@ -3,6 +3,8 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- Screen recording keeps going in other apps. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
 
     <application android:label="@string/app_name" android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher" android:theme="@style/AppTheme" android:allowBackup="true">
@@ -17,5 +19,13 @@
             </intent-filter>
         </activity>
         <service android:name=".RecorderService" android:exported="false" android:foregroundServiceType="microphone" />
+        <service android:name=".ScreenService" android:exported="false" android:foregroundServiceType="mediaProjection|microphone" />
+        <service android:name=".ScreenTile" android:exported="true" android:label="Screen record"
+            android:icon="@drawable/ic_tile_screen" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:enabled="@bool/screen_recording">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>

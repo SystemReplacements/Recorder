@@ -1,6 +1,21 @@
 package org.sysreplace.recorder
 
 import android.Manifest
+import android.app.Activity
+import android.app.StatusBarManager
+import android.content.ComponentName
+import android.content.ContentUris
+import android.content.Context
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.provider.MediaStore
+import androidx.annotation.RequiresApi
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.Tab
+import androidx.compose.ui.text.style.TextAlign
+import org.sysreplace.common.SRSettings
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.MediaMetadataRetriever
@@ -79,8 +94,21 @@ import java.util.Date
 class MainActivity : SRActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handle(intent)
         setContent { SRAppTheme { App() } }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handle(intent)
+    }
+
+    /** The Quick Settings tile opens the app to start a screen recording: Android asks for it in a window. */
+    private fun handle(i: Intent?) {
+        if (i?.action == ACTION_SCREEN && Build.VERSION.SDK_INT >= 29) { ScreenService.request.value = true; i.action = null }
+    }
+
+    companion object { const val ACTION_SCREEN = "org.sysreplace.recorder.SCREEN" }
 }
 
 /** Empty until the first public release; entries start from then on. */
@@ -101,6 +129,12 @@ private fun App() {
             Text("Changes apply to the next recording.", Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        if (Build.VERSION.SDK_INT >= 29) SettingsSection("Screen recording", "Quality, smoothness, sound") {
+            PrefChoice("scr_quality", "standard", "Quality", listOf(
+                "standard" to "Standard · 720p, smaller files", "high" to "High · 1080p"))
+            PrefChoice("scr_fps", "30", "Smoothness", listOf("30" to "30 frames a second", "60" to "60 frames a second (games, scrolling)"))
+            PrefChoice("scr_sound", "none", "Sound", listOf("none" to "No sound", "mic" to "Microphone"))
+        }
     }
 }
 
@@ -112,6 +146,31 @@ private fun fmt(ms: Long): String {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RecorderScreen(openSettings: () -> Unit) {
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    val request by ScreenService.request.collectAsState()
+    LaunchedEffect(request) { if (request) tab = 1 }
+    Scaffold(topBar = {
+        Column {
+            TopAppBar(title = { Text("Recorder") }, actions = {
+                IconButton(onClick = openSettings) { Icon(Icons.Outlined.Settings, "Settings") }
+            })
+            PrimaryTabRow(selectedTabIndex = tab) {
+                val dim = MaterialTheme.colorScheme.onSurfaceVariant
+                Tab(tab == 0, { tab = 0 }, text = { Text("Sound") }, unselectedContentColor = dim)
+                Tab(tab == 1, { tab = 1 }, text = { Text("Screen") }, unselectedContentColor = dim)
+            }
+        }
+    }) { pad ->
+        Box(Modifier.padding(pad).fillMaxSize()) {
+            if (tab == 0) SoundTab()
+            else if (Build.VERSION.SDK_INT >= 29) ScreenTab()
+            else Text("Screen recording needs Android 10 or newer.", Modifier.padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun SoundTab() {
     val ctx = LocalContext.current
     val state by RecorderService.state.collectAsState()
     val saved by RecorderService.saved.collectAsState()
@@ -157,12 +216,8 @@ private fun RecorderScreen(openSettings: () -> Unit) {
         playing = f
     }
 
-    Scaffold(topBar = {
-        TopAppBar(title = { Text("Recorder") }, actions = {
-            IconButton(onClick = openSettings) { Icon(Icons.Outlined.Settings, "Settings") }
-        })
-    }) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize()) {
+    run {
+        Column(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxWidth().padding(vertical = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 RecordingClock(state.recording, state.startedAt)
                 Spacer(Modifier.height(20.dp))
@@ -223,5 +278,137 @@ private fun duration(f: File): String {
         "--:--"
     } finally {
         r.release()
+    }
+}
+
+private data class Clip(val uri: Uri, val name: String, val date: Long, val length: String)
+
+/** This app's screen recordings in Movies/Screen recordings (Android lists an app its own videos without asking). */
+@RequiresApi(29)
+private fun screenClips(ctx: Context): List<Clip> {
+    val base = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+    val cols = arrayOf(MediaStore.Video.Media._ID, MediaStore.Video.Media.DISPLAY_NAME, MediaStore.Video.Media.DATE_ADDED, MediaStore.Video.Media.DURATION)
+    val out = mutableListOf<Clip>()
+    runCatching {
+        ctx.contentResolver.query(base, cols, "${MediaStore.Video.Media.RELATIVE_PATH} = ?", arrayOf(ScreenService.DIR + "/"),
+            "${MediaStore.Video.Media.DATE_ADDED} DESC")?.use { c ->
+            while (c.moveToNext()) {
+                val uri = ContentUris.withAppendedId(base, c.getLong(0))
+                var ms = c.getLong(3)
+                // Android fills in the length a moment after a video is saved.
+                if (ms <= 0) ms = runCatching {
+                    val r = MediaMetadataRetriever()
+                    try { r.setDataSource(ctx, uri); r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLong() ?: 0L } finally { r.release() }
+                }.getOrDefault(0L)
+                out += Clip(uri, c.getString(1).substringBeforeLast('.'), c.getLong(2) * 1000, if (ms > 0) fmt(ms) else "--:--")
+            }
+        }
+    }
+    return out
+}
+
+@RequiresApi(29)
+@Composable
+private fun ScreenTab() {
+    val ctx = LocalContext.current
+    val activity = ctx as? Activity
+    val state by ScreenService.state.collectAsState()
+    val saved by ScreenService.saved.collectAsState()
+    val request by ScreenService.request.collectAsState()
+    var clips by remember { mutableStateOf(listOf<Clip>()) }
+    var reloads by remember { mutableIntStateOf(0) }
+    var toDelete by remember { mutableStateOf<Clip?>(null) }
+    var fromTile by remember { mutableStateOf(false) }
+    var tileAdded by remember { mutableStateOf(SRSettings.bool("scr_tile_added", false)) }
+    LaunchedEffect(saved, reloads) { clips = withContext(Dispatchers.IO) { screenClips(ctx) } }
+
+    val mpm = remember { ctx.getSystemService(MediaProjectionManager::class.java) }
+    val consent = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val data = r.data
+        if (r.resultCode == Activity.RESULT_OK && data != null) {
+            ContextCompat.startForegroundService(ctx, Intent(ctx, ScreenService::class.java).setAction(ScreenService.ACTION_START)
+                .putExtra(ScreenService.EXTRA_CODE, r.resultCode).putExtra(ScreenService.EXTRA_DATA, data))
+            // Started from Quick Settings: back to what the user was doing, which is what they want recorded.
+            if (fromTile) activity?.moveTaskToBack(true)
+        }
+        fromTile = false
+    }
+    // Without the microphone the video is still recorded, just silent.
+    val micPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { consent.launch(mpm.createScreenCaptureIntent()) }
+    fun start() {
+        if (SRSettings.string("scr_sound", "none") == "mic" &&
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) micPerm.launch(Manifest.permission.RECORD_AUDIO)
+        else consent.launch(mpm.createScreenCaptureIntent())
+    }
+    LaunchedEffect(request) {
+        if (request) {
+            ScreenService.request.value = false
+            if (!ScreenService.state.value.recording) { fromTile = true; start() }
+        }
+    }
+    fun toggle() {
+        if (state.recording) ctx.startService(Intent(ctx, ScreenService::class.java).setAction(ScreenService.ACTION_STOP)) else start()
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            RecordingClock(state.recording, state.startedAt)
+            Spacer(Modifier.height(20.dp))
+            Surface(onClick = ::toggle, shape = CircleShape, color = Color(0xFFD32F2F), modifier = Modifier.size(84.dp)) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(if (state.recording) Icons.Default.Stop else Icons.Default.Videocam, if (state.recording) "Stop" else "Record the screen",
+                        tint = Color.White, modifier = Modifier.size(40.dp))
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(state.error ?: if (state.recording) "Recording the screen – stop here or with the Screen record tile" else "Tap to record the screen",
+                Modifier.padding(horizontal = 24.dp), textAlign = TextAlign.Center,
+                color = if (state.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+            if (Build.VERSION.SDK_INT >= 33 && !tileAdded && !state.recording) {
+                TextButton(onClick = {
+                    ctx.getSystemService(StatusBarManager::class.java).requestAddTileService(
+                        ComponentName(ctx, ScreenTile::class.java), "Screen record",
+                        android.graphics.drawable.Icon.createWithResource(ctx, R.drawable.ic_tile_screen), ctx.mainExecutor,
+                    ) { res ->
+                        if (res == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED || res == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED) {
+                            tileAdded = true; SRSettings.set("scr_tile_added", true)
+                        }
+                    }
+                }) { Text("Add Screen record to Quick Settings") }
+            }
+        }
+        HorizontalDivider()
+        LazyColumn(Modifier.weight(1f)) {
+            if (clips.isEmpty()) item {
+                Text("No screen recordings yet. They're saved in Movies/Screen recordings, where your gallery finds them.",
+                    Modifier.padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            items(clips, key = { it.uri.toString() }) { c ->
+                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(c.name, fontWeight = FontWeight.Bold)
+                        Text("${c.length} · ${DATE.format(Date(c.date))}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    IconButton(onClick = {
+                        runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(c.uri, "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
+                    }) { Icon(Icons.Default.PlayArrow, "Play") }
+                    IconButton(onClick = {
+                        val send = Intent(Intent.ACTION_SEND).setType("video/mp4").putExtra(Intent.EXTRA_STREAM, c.uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        runCatching { ctx.startActivity(Intent.createChooser(send, null)) }
+                    }) { Icon(Icons.Default.Share, "Share") }
+                    IconButton(onClick = { toDelete = c }) { Icon(Icons.Default.Delete, "Delete") }
+                }
+            }
+        }
+    }
+    toDelete?.let { c ->
+        AlertDialog(
+            onDismissRequest = { toDelete = null },
+            title = { Text("Delete screen recording?") },
+            text = { Text(c.name) },
+            confirmButton = { TextButton(onClick = { runCatching { ctx.contentResolver.delete(c.uri, null, null) }; toDelete = null; reloads++ }) {
+                Text("Delete", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton(onClick = { toDelete = null }) { Text("Cancel") } },
+        )
     }
 }

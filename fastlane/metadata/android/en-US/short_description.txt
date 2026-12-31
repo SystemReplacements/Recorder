@@ -1,1 +1,1 @@
-Simple voice recorder that keeps recording with the screen off
+Voice and screen recorder: keeps going with the screen off or in other apps
