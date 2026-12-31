@@ -9,6 +9,7 @@ import android.content.Context
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.provider.MediaStore
+import android.widget.Toast
 import androidx.annotation.RequiresApi
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.PrimaryTabRow
@@ -185,12 +186,16 @@ private fun SoundTab() {
 
     fun reload() { reloads++ }
     LaunchedEffect(saved, reloads) {
+        // The file still being recorded is left out: it can't be played yet and mustn't be deleted.
+        val live = RecorderService.state.value.path
         val list = withContext(Dispatchers.IO) {
-            RecorderService.recordingsDir(ctx).listFiles { f -> f.extension == "m4a" }.orEmpty().sortedByDescending { it.lastModified() }
+            RecorderService.recordingsDir(ctx).listFiles { f -> f.extension == "m4a" && f.path != live }.orEmpty().sortedByDescending { it.lastModified() }
         }
         files = list
         list.forEach { f -> if (f.path !in lengths) lengths[f.path] = withContext(Dispatchers.IO) { duration(f) } }
     }
+    // Also hidden if the list was loaded before that recording started.
+    val shown = files.filter { it.path != state.path }
     DisposableEffect(Unit) { onDispose { player[0]?.release() } }
 
     fun start() = ContextCompat.startForegroundService(ctx, Intent(ctx, RecorderService::class.java))
@@ -210,10 +215,15 @@ private fun SoundTab() {
     fun play(f: File) {
         player[0]?.release(); player[0] = null
         if (playing == f) { playing = null; return }
-        player[0] = MediaPlayer().apply {
-            setDataSource(f.absolutePath); prepare(); start()
-            setOnCompletionListener { playing = null }
+        // A broken or unfinished file throws here; that must not crash the app.
+        val mp = MediaPlayer()
+        runCatching { mp.setDataSource(f.absolutePath); mp.prepare(); mp.start() }.onFailure {
+            mp.release(); playing = null
+            Toast.makeText(ctx, "Can't play this recording", Toast.LENGTH_SHORT).show()
+            return
         }
+        mp.setOnCompletionListener { playing = null }
+        player[0] = mp
         playing = f
     }
 
@@ -234,8 +244,8 @@ private fun SoundTab() {
             }
             HorizontalDivider()
             LazyColumn(Modifier.weight(1f)) {
-                if (files.isEmpty()) item { Text("No recordings yet.", Modifier.padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                items(files, key = { it.path }) { f ->
+                if (shown.isEmpty()) item { Text("No recordings yet.", Modifier.padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                items(shown, key = { it.path }) { f ->
                     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(f.nameWithoutExtension, fontWeight = FontWeight.Bold)
@@ -337,6 +347,8 @@ private fun ScreenTab() {
     // Both kinds of sound need the microphone permission; without it the video is still recorded, just silent.
     val micPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { consent.launch(mpm.createScreenCaptureIntent()) }
     fun start() {
+        // Checked before asking Android, so the screen permission isn't granted just to be thrown away.
+        if (ScreenService.saving.value) { Toast.makeText(ctx, ScreenService.SAVING, Toast.LENGTH_SHORT).show(); return }
         if ((ScreenService.micOn() || ScreenService.systemOn()) &&
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) micPerm.launch(Manifest.permission.RECORD_AUDIO)
         else consent.launch(mpm.createScreenCaptureIntent())

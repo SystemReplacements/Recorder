@@ -81,7 +81,7 @@ class RecorderService : Service() {
         }
         recorder = r
         file = f
-        _state.value = State(true, SystemClock.elapsedRealtime(), null)
+        _state.value = State(true, SystemClock.elapsedRealtime(), null, f.absolutePath)
     }
 
     private fun stopRecording() {
@@ -101,8 +101,8 @@ class RecorderService : Service() {
         super.onDestroy()
     }
 
-    /** Recorder state exposed to the UI. */
-    data class State(val recording: Boolean, val startedAt: Long, val error: String?)
+    /** Recorder state exposed to the UI. [path] is the file being written, which the list must not play or delete. */
+    data class State(val recording: Boolean, val startedAt: Long, val error: String?, val path: String? = null)
 
     companion object {
         private const val CHANNEL = "rec"

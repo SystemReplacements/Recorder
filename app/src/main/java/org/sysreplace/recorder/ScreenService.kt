@@ -65,7 +65,9 @@ class ScreenService : Service() {
     }
 
     private fun start(code: Int, data: Intent?) {
-        if (capture != null || stopping) return
+        if (capture != null) return
+        // The last video is still being written: say so instead of ignoring the tap.
+        if (stopping) { _state.value = RecorderService.State(false, 0, SAVING); return }
         SRSettings.init(this)
         val granted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         val mic = granted && micOn()
@@ -139,6 +141,7 @@ class ScreenService : Service() {
     private fun stop() {
         if (stopping) return
         stopping = true
+        saving.value = true
         val c = capture
         val p = projection
         val d = display
@@ -157,6 +160,7 @@ class ScreenService : Service() {
                 else runCatching { contentResolver.delete(it, null, null) }
             }
             Handler(Looper.getMainLooper()).post {
+                saving.value = false
                 _saved.value = _saved.value + 1
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -221,6 +225,9 @@ class ScreenService : Service() {
         private val _saved = MutableStateFlow(0)
         /** Bumps every time a video is saved, so the list refreshes. */
         val saved: StateFlow<Int> = _saved
+        /** True while the last video is still being finished and saved; a new recording can't start until then. */
+        val saving = MutableStateFlow(false)
+        const val SAVING = "Still saving the last recording – try again in a moment"
         /** Set when the Quick Settings tile asks the app to start recording (the screen permission needs a window). */
         val request = MutableStateFlow(false)
 

@@ -40,6 +40,8 @@ class ScreenCapture(
     private var started = false
     private var written = false
     private var failed = false
+    /** Set (under [lock]) once the muxer is stopped or released: a late drain thread must not touch it then. */
+    private var closed = false
     /** Samples that came out before the muxer could start (it needs every track first). */
     private val early = ArrayList<Triple<Boolean, ByteBuffer, MediaCodec.BufferInfo>>()
 
@@ -55,8 +57,14 @@ class ScreenCapture(
             // A still screen draws nothing; repeat the last frame so the video doesn't freeze or skip.
             setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000)
         }
-        video.configure(vf, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        surface = video.createInputSurface()
+        // A phone that refuses this size or rate throws here; free the encoder and the file before passing that on.
+        surface = try {
+            video.configure(vf, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            video.createInputSurface()
+        } catch (e: Exception) {
+            runCatching { video.release() }; runCatching { muxer.release() }
+            throw e
+        }
         if (sound) {
             try {
                 setUpSound()
@@ -96,7 +104,8 @@ class ScreenCapture(
     fun start() {
         running = true
         video.start()
-        threads += Thread({ drain(video, true, eosOnStop = false) }, "screen-video")
+        // Caught: once finish() gives up waiting and frees the encoder, a late call here throws, and that mustn't crash the app.
+        threads += Thread({ runCatching { drain(video, true) } }, "screen-video")
         audio?.let { a ->
             a.start()
             sys?.startRecording()
@@ -111,8 +120,13 @@ class ScreenCapture(
         running = false
         runCatching { video.signalEndOfInputStream() }
         threads.forEach { it.join(5_000) }
-        val ok = synchronized(lock) { started && written && !failed }
-        val stopped = runCatching { if (started) muxer.stop() }.isSuccess
+        // Stopped under the lock and marked closed, so a drain thread that outlived the wait can't write into a stopped muxer.
+        val (ok, stopped) = synchronized(lock) {
+            val ok = started && written && !failed
+            val stopped = runCatching { if (started && !closed) muxer.stop() }.isSuccess
+            closed = true
+            ok to stopped
+        }
         release()
         return ok && stopped
     }
@@ -123,7 +137,7 @@ class ScreenCapture(
         runCatching { sys?.stop() }; runCatching { sys?.release() }
         runCatching { micRec?.stop() }; runCatching { micRec?.release() }
         runCatching { surface.release() }
-        runCatching { muxer.release() }
+        synchronized(lock) { closed = true; runCatching { muxer.release() } }
     }
 
     /** Reads sound in chunks, mixes the phone's sound with the microphone, and feeds the AAC encoder. */
@@ -147,10 +161,10 @@ class ScreenCapture(
                 for (i in 0 until n) { bytes[2 * i] = one[i].toInt().toByte(); bytes[2 * i + 1] = (one[i].toInt() shr 8).toByte() }
                 queue(a, bytes, n * 2, base + frames * 1_000_000L / RATE, false)
                 frames += n / 2
-                drain(a, false, eosOnStop = true, once = true)
+                drain(a, false, once = true)
             }
             queue(a, bytes, 0, base.coerceAtLeast(0) + frames * 1_000_000L / RATE, true)
-            drain(a, false, eosOnStop = true)
+            drain(a, false)
         } catch (e: Exception) {
             synchronized(lock) { failed = !written }
         }
@@ -177,7 +191,7 @@ class ScreenCapture(
     }
 
     /** Moves encoded samples to the muxer until the stream ends (or, with [once], until nothing is ready). */
-    private fun drain(c: MediaCodec, isVideo: Boolean, eosOnStop: Boolean, once: Boolean = false) {
+    private fun drain(c: MediaCodec, isVideo: Boolean, once: Boolean = false) {
         val info = MediaCodec.BufferInfo()
         var idle = 0
         while (true) {
@@ -185,11 +199,13 @@ class ScreenCapture(
             when {
                 i == MediaCodec.INFO_TRY_AGAIN_LATER -> {
                     if (once) return
-                    // The video encoder can miss the end signal if the screen never drew; give up after a while once stopped.
-                    if (!running && !eosOnStop && ++idle > 200) return
+                    // An encoder can miss the end signal (the screen never drew, the sound stalled):
+                    // once stopped, give up after about 2 s with nothing coming out.
+                    if (!running && ++idle > 200) return
                 }
                 i == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> addTrack(isVideo, c.outputFormat)
                 i >= 0 -> {
+                    idle = 0
                     val buf = c.getOutputBuffer(i)
                     if (buf != null && info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) write(isVideo, buf, info)
                     c.releaseOutputBuffer(i, false)
@@ -200,7 +216,7 @@ class ScreenCapture(
     }
 
     private fun addTrack(isVideo: Boolean, f: MediaFormat) = synchronized(lock) {
-        if (started) return@synchronized
+        if (started || closed) return@synchronized
         if (isVideo) videoTrack = muxer.addTrack(f) else audioTrack = muxer.addTrack(f)
         if (videoTrack >= 0 && (!sound || audioTrack >= 0)) {
             muxer.start()
@@ -212,6 +228,7 @@ class ScreenCapture(
     }
 
     private fun write(isVideo: Boolean, buf: ByteBuffer, info: MediaCodec.BufferInfo) = synchronized(lock) {
+        if (closed) return@synchronized
         buf.position(info.offset); buf.limit(info.offset + info.size)
         if (started) {
             runCatching { muxer.writeSampleData(if (isVideo) videoTrack else audioTrack, buf, info) }

@@ -1,0 +1,7 @@
+1.0.4 · 31 Dec 2026
+• The recording in progress no longer shows in the list, so it can't be played or deleted while it's being made
+• A broken recording shows a message instead of closing the app
+• Starting a screen recording while the last one is still saving now says so instead of doing nothing
+• More reliable saving of screen recordings when they stop
+• Recorder no longer offers to record sound for other apps, which never got the recording back
+• Changing the app language no longer leaves a blank settings page
