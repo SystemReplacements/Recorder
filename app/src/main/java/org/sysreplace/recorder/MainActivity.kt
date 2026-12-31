@@ -38,7 +38,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -67,8 +66,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
 import kotlinx.coroutines.delay
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import org.sysreplace.common.SRAppTheme
 import java.io.File
 import java.text.DateFormat
@@ -89,8 +91,8 @@ private fun App() {
     var settings by rememberSaveable { mutableStateOf(false) }
     // The recorder screen stays composed underneath, so playback isn't cut off by opening settings.
     RecorderScreen { settings = true }
-    if (settings) SettingsScreen("Recorder", CHANGELOG, onBack = { settings = false }) {
-        SettingsSection("Recording") {
+    if (settings) SettingsScreen("Recorder", CHANGELOG, onBack = { settings = false }, dataSummary = "Deletes all your recordings and settings") {
+        SettingsSection("Recording", "Quality, stereo, microphone mode") {
             PrefChoice("rec_quality", "standard", "Quality", listOf(
                 "low" to "Low · 64 kbps, smallest files", "standard" to "Standard · 128 kbps", "high" to "High · 256 kbps"))
             PrefSwitch("rec_stereo", false, "Stereo", "Uses both microphones if the phone has them")
@@ -114,16 +116,21 @@ private fun RecorderScreen(openSettings: () -> Unit) {
     val state by RecorderService.state.collectAsState()
     val saved by RecorderService.saved.collectAsState()
     var files by remember { mutableStateOf(listOf<File>()) }
+    // Lengths are read once per file in the background, not on every redraw (it opens the file).
+    val lengths = remember { mutableStateMapOf<String, String>() }
+    var reloads by remember { mutableIntStateOf(0) }
     var playing by remember { mutableStateOf<File?>(null) }
     var toDelete by remember { mutableStateOf<File?>(null) }
     val player = remember { arrayOfNulls<MediaPlayer>(1) }
-    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
 
-    fun reload() {
-        files = RecorderService.recordingsDir(ctx).listFiles { f -> f.extension == "m4a" }.orEmpty().sortedByDescending { it.lastModified() }
+    fun reload() { reloads++ }
+    LaunchedEffect(saved, reloads) {
+        val list = withContext(Dispatchers.IO) {
+            RecorderService.recordingsDir(ctx).listFiles { f -> f.extension == "m4a" }.orEmpty().sortedByDescending { it.lastModified() }
+        }
+        files = list
+        list.forEach { f -> if (f.path !in lengths) lengths[f.path] = withContext(Dispatchers.IO) { duration(f) } }
     }
-    LaunchedEffect(saved) { reload() }
-    LaunchedEffect(state.recording) { while (state.recording) { now = SystemClock.elapsedRealtime(); delay(250) } }
     DisposableEffect(Unit) { onDispose { player[0]?.release() } }
 
     fun start() = ContextCompat.startForegroundService(ctx, Intent(ctx, RecorderService::class.java))
@@ -157,7 +164,7 @@ private fun RecorderScreen(openSettings: () -> Unit) {
     }) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
             Column(Modifier.fillMaxWidth().padding(vertical = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(if (state.recording) fmt(now - state.startedAt) else "00:00", fontSize = 56.sp, fontWeight = FontWeight.Light)
+                RecordingClock(state.recording, state.startedAt)
                 Spacer(Modifier.height(20.dp))
                 Surface(onClick = ::toggle, shape = CircleShape, color = Color(0xFFD32F2F), modifier = Modifier.size(84.dp)) {
                     Box(contentAlignment = Alignment.Center) {
@@ -176,15 +183,10 @@ private fun RecorderScreen(openSettings: () -> Unit) {
                     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(f.nameWithoutExtension, fontWeight = FontWeight.Bold)
-                            Text("${duration(f)} · ${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(f.lastModified()))}",
+                            Text("${lengths[f.path] ?: "--:--"} · ${DATE.format(Date(f.lastModified()))}",
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         IconButton(onClick = { play(f) }) { Icon(if (playing == f) Icons.Default.Stop else Icons.Default.PlayArrow, "Play") }
-                        IconButton(onClick = {
-                            val uri = FileProvider.getUriForFile(ctx, "org.sysreplace.recorder.files", f)
-                            val send = Intent(Intent.ACTION_SEND).setType("audio/mp4").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            ctx.startActivity(Intent.createChooser(send, null))
-                        }) { Icon(Icons.Default.Share, "Share") }
                         IconButton(onClick = { toDelete = f }) { Icon(Icons.Default.Delete, "Delete") }
                     }
                 }
@@ -201,6 +203,16 @@ private fun RecorderScreen(openSettings: () -> Unit) {
         )
     }
 }
+
+/** The running time; only this redraws while recording, not the whole screen. */
+@Composable
+private fun RecordingClock(recording: Boolean, startedAt: Long) {
+    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(recording) { while (recording) { now = SystemClock.elapsedRealtime(); delay(250) } }
+    Text(if (recording) fmt(now - startedAt) else "00:00", fontSize = 56.sp, fontWeight = FontWeight.Light)
+}
+
+private val DATE: DateFormat = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
 
 private fun duration(f: File): String {
     val r = MediaMetadataRetriever()
