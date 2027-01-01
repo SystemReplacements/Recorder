@@ -1,0 +1,4 @@
+1.0.6 · 2 Jan 2027
+Voice recordings are now saved in Recordings/Voice, where Files and other apps see them. Older recordings move there by themselves.
+Play opens a recording in Viewer; the new folder button shows it in Files. Screen recordings have both buttons too.
+Screen tab: no more Quick Settings button, and a shorter note when there are no recordings.

@@ -53,6 +53,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -176,27 +177,21 @@ private fun SoundTab() {
     val ctx = LocalContext.current
     val state by RecorderService.state.collectAsState()
     val saved by RecorderService.saved.collectAsState()
-    var files by remember { mutableStateOf(listOf<File>()) }
-    // Lengths are read once per file in the background, not on every redraw (it opens the file).
+    var items by remember { mutableStateOf(listOf<Voice.Item>()) }
+    // Lengths the list doesn't know (Android 8-9), read once per file in the background (it opens the file).
     val lengths = remember { mutableStateMapOf<String, String>() }
     var reloads by remember { mutableIntStateOf(0) }
-    var playing by remember { mutableStateOf<File?>(null) }
-    var toDelete by remember { mutableStateOf<File?>(null) }
-    val player = remember { arrayOfNulls<MediaPlayer>(1) }
+    var toDelete by remember { mutableStateOf<Voice.Item?>(null) }
 
     fun reload() { reloads++ }
     LaunchedEffect(saved, reloads) {
         // The file still being recorded is left out: it can't be played yet and mustn't be deleted.
         val live = RecorderService.state.value.path
-        val list = withContext(Dispatchers.IO) {
-            RecorderService.recordingsDir(ctx).listFiles { f -> f.extension == "m4a" && f.path != live }.orEmpty().sortedByDescending { it.lastModified() }
-        }
-        files = list
-        list.forEach { f -> if (f.path !in lengths) lengths[f.path] = withContext(Dispatchers.IO) { duration(f) } }
+        items = withContext(Dispatchers.IO) { Voice.moveOld(ctx, live); Voice.list(ctx, live) }
+        items.forEach { i -> i.file?.let { f -> if (f.path !in lengths) lengths[f.path] = withContext(Dispatchers.IO) { duration(f) } } }
     }
     // Also hidden if the list was loaded before that recording started.
-    val shown = files.filter { it.path != state.path }
-    DisposableEffect(Unit) { onDispose { player[0]?.release() } }
+    val shown = items.filter { it.file == null || it.file.path != state.path }
 
     fun start() = ContextCompat.startForegroundService(ctx, Intent(ctx, RecorderService::class.java))
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
@@ -212,21 +207,6 @@ private fun SoundTab() {
             permLauncher.launch(perms.toTypedArray())
         }
     }
-    fun play(f: File) {
-        player[0]?.release(); player[0] = null
-        if (playing == f) { playing = null; return }
-        // A broken or unfinished file throws here; that must not crash the app.
-        val mp = MediaPlayer()
-        runCatching { mp.setDataSource(f.absolutePath); mp.prepare(); mp.start() }.onFailure {
-            mp.release(); playing = null
-            Toast.makeText(ctx, "Can't play this recording", Toast.LENGTH_SHORT).show()
-            return
-        }
-        mp.setOnCompletionListener { playing = null }
-        player[0] = mp
-        playing = f
-    }
-
     run {
         Column(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxWidth().padding(vertical = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -245,14 +225,17 @@ private fun SoundTab() {
             HorizontalDivider()
             LazyColumn(Modifier.weight(1f)) {
                 if (shown.isEmpty()) item { Text("No recordings yet.", Modifier.padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                items(shown, key = { it.path }) { f ->
+                items(shown, key = { it.uri.toString() }) { f ->
                     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text(f.nameWithoutExtension, fontWeight = FontWeight.Bold)
-                            Text("${lengths[f.path] ?: "--:--"} · ${DATE.format(Date(f.lastModified()))}",
+                            Text(f.name, fontWeight = FontWeight.Bold)
+                            val len = if (f.ms > 0) fmt(f.ms) else f.file?.let { lengths[it.path] } ?: "--:--"
+                            Text("$len · ${DATE.format(Date(f.date))}",
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        IconButton(onClick = { play(f) }) { Icon(if (playing == f) Icons.Default.Stop else Icons.Default.PlayArrow, "Play") }
+                        // Plays in Viewer; the folder button shows it in Files (it's in shared storage from Android 10).
+                        IconButton(onClick = { Voice.play(ctx, f) }) { Icon(Icons.Default.PlayArrow, "Play") }
+                        if (Voice.shared) IconButton(onClick = { Voice.showInFiles(ctx) }) { Icon(Icons.Default.Folder, "Show in Files") }
                         IconButton(onClick = { toDelete = f }) { Icon(Icons.Default.Delete, "Delete") }
                     }
                 }
@@ -263,8 +246,8 @@ private fun SoundTab() {
         AlertDialog(
             onDismissRequest = { toDelete = null },
             title = { Text("Delete recording?") },
-            text = { Text(f.nameWithoutExtension) },
-            confirmButton = { TextButton(onClick = { if (playing == f) play(f); f.delete(); toDelete = null; reload() }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
+            text = { Text(f.name) },
+            confirmButton = { TextButton(onClick = { Voice.delete(ctx, f); toDelete = null; reload() }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton(onClick = { toDelete = null }) { Text("Cancel") } },
         )
     }
@@ -330,7 +313,6 @@ private fun ScreenTab() {
     var reloads by remember { mutableIntStateOf(0) }
     var toDelete by remember { mutableStateOf<Clip?>(null) }
     var fromTile by remember { mutableStateOf(false) }
-    var tileAdded by remember { mutableStateOf(SRSettings.bool("scr_tile_added", false)) }
     LaunchedEffect(saved, reloads) { clips = withContext(Dispatchers.IO) { screenClips(ctx) } }
 
     val mpm = remember { ctx.getSystemService(MediaProjectionManager::class.java) }
@@ -377,23 +359,11 @@ private fun ScreenTab() {
             Text(state.error ?: if (state.recording) "Recording the screen – stop here or with the Screen record tile" else "Tap to record the screen",
                 Modifier.padding(horizontal = 24.dp), textAlign = TextAlign.Center,
                 color = if (state.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-            if (Build.VERSION.SDK_INT >= 33 && !tileAdded && !state.recording) {
-                TextButton(onClick = {
-                    ctx.getSystemService(StatusBarManager::class.java).requestAddTileService(
-                        ComponentName(ctx, ScreenTile::class.java), "Screen record",
-                        android.graphics.drawable.Icon.createWithResource(ctx, R.drawable.ic_tile_screen), ctx.mainExecutor,
-                    ) { res ->
-                        if (res == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED || res == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED) {
-                            tileAdded = true; SRSettings.set("scr_tile_added", true)
-                        }
-                    }
-                }) { Text("Add Screen record to Quick Settings") }
-            }
         }
         HorizontalDivider()
         LazyColumn(Modifier.weight(1f)) {
             if (clips.isEmpty()) item {
-                Text("No screen recordings yet. They're saved in Movies/Screen recordings, where your gallery finds them.",
+                Text("No screen recordings yet",
                     Modifier.padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             items(clips, key = { it.uri.toString() }) { c ->
@@ -402,9 +372,8 @@ private fun ScreenTab() {
                         Text(c.name, fontWeight = FontWeight.Bold)
                         Text("${c.length} · ${DATE.format(Date(c.date))}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    IconButton(onClick = {
-                        runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(c.uri, "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
-                    }) { Icon(Icons.Default.PlayArrow, "Play") }
+                    IconButton(onClick = { view(ctx, c.uri, "video/mp4", c.name) }) { Icon(Icons.Default.PlayArrow, "Play") }
+                    IconButton(onClick = { openFolder(ctx, ScreenService.DIR) }) { Icon(Icons.Default.Folder, "Show in Files") }
                     IconButton(onClick = { toDelete = c }) { Icon(Icons.Default.Delete, "Delete") }
                 }
             }

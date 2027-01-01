@@ -91,7 +91,13 @@ class RecorderService : Service() {
         }
         recorder = null
         _state.value = State(false, 0, null)
-        _saved.value = _saved.value + 1
+        // To shared storage (Recordings/Voice), where Files and Viewer see it; off the main thread, it copies the file.
+        val done = file
+        val app = applicationContext
+        Thread {
+            done?.let { Voice.publish(app, it) }
+            _saved.value = _saved.value + 1
+        }.start()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
