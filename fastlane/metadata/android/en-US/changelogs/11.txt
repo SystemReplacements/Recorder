@@ -1,0 +1,3 @@
+1.0.7 · 2 Jan 2027
+English only: the Polish texts and the App language setting are gone.
+The "Tap to record" note under the record buttons is gone.

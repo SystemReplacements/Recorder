@@ -219,7 +219,7 @@ private fun SoundTab() {
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                Text(state.error ?: if (state.recording) "Recording – keeps going with the screen off" else "Tap to record",
+                Text(state.error ?: if (state.recording) "Recording – keeps going with the screen off" else "",
                     color = if (state.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
             }
             HorizontalDivider()
@@ -356,7 +356,7 @@ private fun ScreenTab() {
                 }
             }
             Spacer(Modifier.height(10.dp))
-            Text(state.error ?: if (state.recording) "Recording the screen – stop here or with the Screen record tile" else "Tap to record the screen",
+            Text(state.error ?: if (state.recording) "Recording the screen – stop here or with the Screen record tile" else "",
                 Modifier.padding(horizontal = 24.dp), textAlign = TextAlign.Center,
                 color = if (state.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
         }
